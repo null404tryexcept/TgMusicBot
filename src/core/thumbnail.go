@@ -193,7 +193,8 @@ func bilinearInterpolate(q11, q12, q21, q22 uint8, dx, dy float64) uint8 {
 	return uint8(math.Round(result))
 }
 
-// applyBlur applies a simple box blur to the image
+// applyBlur applies a simple box blur to the image using a separable filter.
+// This reduces the complexity from O(W*H*R^2) to O(W*H*R).
 func applyBlur(img image.Image, radius int) *image.RGBA {
 	if radius <= 0 {
 		return toRGBA(img)
@@ -205,39 +206,71 @@ func applyBlur(img image.Image, radius int) *image.RGBA {
 
 	src := toRGBA(img)
 	bounds := src.Bounds()
+	width := bounds.Dx()
+	height := bounds.Dy()
+
+	// Temporary buffer for horizontal pass
+	temp := image.NewRGBA(bounds)
 	dst := image.NewRGBA(bounds)
+
 	srcPix := src.Pix
+	tempPix := temp.Pix
 	dstPix := dst.Pix
-	stride := src.Stride
+	stride := src.Stride // Stride is assumed to be same for all since we created them same way
 
-	for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
-		for x := bounds.Min.X; x < bounds.Max.X; x++ {
+	// Horizontal Pass
+	for y := 0; y < height; y++ {
+		rowOffset := y * stride
+		for x := 0; x < width; x++ {
 			var r, g, b, a uint32
+			count := uint32(0)
 
-			yStart := m(y-radius, bounds.Min.Y)
-			yEnd := i(y+radius, bounds.Max.Y-1)
-			xStart := m(x-radius, bounds.Min.X)
-			xEnd := i(x+radius, bounds.Max.X-1)
+			xStart := m(x-radius, 0)
+			xEnd := i(x+radius, width-1)
 
-			actualArea := (yEnd - yStart + 1) * (xEnd - xStart + 1)
-
-			for ky := yStart; ky <= yEnd; ky++ {
-				for kx := xStart; kx <= xEnd; kx++ {
-					idx := (ky-bounds.Min.Y)*stride + (kx-bounds.Min.X)*4
-					r += uint32(srcPix[idx])
-					g += uint32(srcPix[idx+1])
-					b += uint32(srcPix[idx+2])
-					a += uint32(srcPix[idx+3])
-				}
+			for kx := xStart; kx <= xEnd; kx++ {
+				idx := rowOffset + kx*4
+				r += uint32(srcPix[idx])
+				g += uint32(srcPix[idx+1])
+				b += uint32(srcPix[idx+2])
+				a += uint32(srcPix[idx+3])
+				count++
 			}
 
-			dstIdx := (y-bounds.Min.Y)*stride + (x-bounds.Min.X)*4
-			dstPix[dstIdx] = uint8(r / uint32(actualArea))
-			dstPix[dstIdx+1] = uint8(g / uint32(actualArea))
-			dstPix[dstIdx+2] = uint8(b / uint32(actualArea))
-			dstPix[dstIdx+3] = uint8(a / uint32(actualArea))
+			dstIdx := rowOffset + x*4
+			tempPix[dstIdx] = uint8(r / count)
+			tempPix[dstIdx+1] = uint8(g / count)
+			tempPix[dstIdx+2] = uint8(b / count)
+			tempPix[dstIdx+3] = uint8(a / count)
 		}
 	}
+
+	// Vertical Pass (reading from temp, writing to dst)
+	for x := 0; x < width; x++ {
+		for y := 0; y < height; y++ {
+			var r, g, b, a uint32
+			count := uint32(0)
+
+			yStart := m(y-radius, 0)
+			yEnd := i(y+radius, height-1)
+
+			for ky := yStart; ky <= yEnd; ky++ {
+				idx := ky*stride + x*4
+				r += uint32(tempPix[idx])
+				g += uint32(tempPix[idx+1])
+				b += uint32(tempPix[idx+2])
+				a += uint32(tempPix[idx+3])
+				count++
+			}
+
+			dstIdx := y*stride + x*4
+			dstPix[dstIdx] = uint8(r / count)
+			dstPix[dstIdx+1] = uint8(g / count)
+			dstPix[dstIdx+2] = uint8(b / count)
+			dstPix[dstIdx+3] = uint8(a / count)
+		}
+	}
+
 	return dst
 }
 
